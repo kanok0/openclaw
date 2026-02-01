@@ -1,4 +1,4 @@
-export type TtsProvider = "elevenlabs" | "openai" | "edge";
+export type TtsProvider = "elevenlabs" | "openai" | "edge" | "qwen";
 
 export type TtsMode = "final" | "all";
 
@@ -71,6 +71,17 @@ export type TtsConfig = {
     volume?: string;
     saveSubtitles?: boolean;
     proxy?: string;
+    timeoutMs?: number;
+  };
+  /** Qwen3-TTS VoiceDesign configuration. */
+  qwen?: {
+    /** Base URL for the Qwen3-TTS server. */
+    baseUrl?: string;
+    /** Voice instruction/personality description. */
+    instruct?: string;
+    /** Language for TTS (default: English). */
+    language?: string;
+    /** Request timeout in milliseconds. */
     timeoutMs?: number;
   };
   /** Optional path for local TTS user preferences JSON. */

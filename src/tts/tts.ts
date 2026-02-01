@@ -49,6 +49,8 @@ const DEFAULT_OPENAI_VOICE = "alloy";
 const DEFAULT_EDGE_VOICE = "en-US-MichelleNeural";
 const DEFAULT_EDGE_LANG = "en-US";
 const DEFAULT_EDGE_OUTPUT_FORMAT = "audio-24khz-48kbitrate-mono-mp3";
+const DEFAULT_QWEN_BASE_URL = "http://localhost:8787";
+const DEFAULT_QWEN_LANGUAGE = "English";
 
 const DEFAULT_ELEVENLABS_VOICE_SETTINGS = {
   stability: 0.5,
@@ -120,6 +122,12 @@ export type ResolvedTtsConfig = {
     volume?: string;
     saveSubtitles: boolean;
     proxy?: string;
+    timeoutMs?: number;
+  };
+  qwen: {
+    baseUrl: string;
+    instruct?: string;
+    language: string;
     timeoutMs?: number;
   };
   prefsPath?: string;
@@ -295,6 +303,12 @@ export function resolveTtsConfig(cfg: OpenClawConfig): ResolvedTtsConfig {
       saveSubtitles: raw.edge?.saveSubtitles ?? false,
       proxy: raw.edge?.proxy?.trim() || undefined,
       timeoutMs: raw.edge?.timeoutMs,
+    },
+    qwen: {
+      baseUrl: raw.qwen?.baseUrl?.trim() || DEFAULT_QWEN_BASE_URL,
+      instruct: raw.qwen?.instruct?.trim() || undefined,
+      language: raw.qwen?.language?.trim() || DEFAULT_QWEN_LANGUAGE,
+      timeoutMs: raw.qwen?.timeoutMs,
     },
     prefsPath: raw.prefsPath,
     maxTextLength: raw.maxTextLength ?? DEFAULT_MAX_TEXT_LENGTH,
@@ -501,7 +515,7 @@ export function resolveTtsApiKey(
   return undefined;
 }
 
-export const TTS_PROVIDERS = ["openai", "elevenlabs", "edge"] as const;
+export const TTS_PROVIDERS = ["openai", "elevenlabs", "edge", "qwen"] as const;
 
 export function resolveTtsProviderOrder(primary: TtsProvider): TtsProvider[] {
   return [primary, ...TTS_PROVIDERS.filter((provider) => provider !== primary)];
@@ -510,6 +524,10 @@ export function resolveTtsProviderOrder(primary: TtsProvider): TtsProvider[] {
 export function isTtsProviderConfigured(config: ResolvedTtsConfig, provider: TtsProvider): boolean {
   if (provider === "edge") {
     return config.edge.enabled;
+  }
+  if (provider === "qwen") {
+    // Qwen is configured if instruct is set (no API key needed, local server)
+    return Boolean(config.qwen.instruct);
   }
   return Boolean(resolveTtsApiKey(config, provider));
 }
@@ -1158,6 +1176,44 @@ async function edgeTTS(params: {
   await tts.ttsPromise(text, outputPath);
 }
 
+async function qwenTTS(params: {
+  text: string;
+  baseUrl: string;
+  instruct: string;
+  language: string;
+  timeoutMs: number;
+}): Promise<Buffer> {
+  const { text, baseUrl, instruct, language, timeoutMs } = params;
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const url = `${baseUrl.replace(/\/+$/, "")}/tts`;
+    const response = await fetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        text,
+        instruct,
+        language,
+      }),
+      signal: controller.signal,
+    });
+
+    if (!response.ok) {
+      const detail = await response.text().catch(() => "");
+      throw new Error(`Qwen TTS API error (${response.status}): ${detail}`);
+    }
+
+    return Buffer.from(await response.arrayBuffer());
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 export async function textToSpeech(params: {
   text: string;
   cfg: OpenClawConfig;
@@ -1252,6 +1308,35 @@ export async function textToSpeech(params: {
           provider,
           outputFormat: edgeResult.outputFormat,
           voiceCompatible,
+        };
+      }
+
+      if (provider === "qwen") {
+        if (!config.qwen.instruct) {
+          lastError = "qwen: no instruct configured";
+          continue;
+        }
+
+        const audioBuffer = await qwenTTS({
+          text: params.text,
+          baseUrl: config.qwen.baseUrl,
+          instruct: config.qwen.instruct,
+          language: config.qwen.language,
+          timeoutMs: config.qwen.timeoutMs ?? config.timeoutMs,
+        });
+
+        const tempDir = mkdtempSync(path.join(tmpdir(), "tts-"));
+        const audioPath = path.join(tempDir, `voice-${Date.now()}.wav`);
+        writeFileSync(audioPath, audioBuffer);
+        scheduleCleanup(tempDir);
+
+        return {
+          success: true,
+          audioPath,
+          latencyMs: Date.now() - providerStart,
+          provider,
+          outputFormat: "wav",
+          voiceCompatible: false,
         };
       }
 
